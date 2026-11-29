@@ -16,6 +16,75 @@ const EXT_BY_MIME: Record<string, string> = {
   'image/avif': 'avif',
 }
 
+// ===== Ленивое появление плиток =====
+// <img> создаём только когда плитка подходит к вьюпорту: при тысячах постов
+// это бережёт и DOM, и сеть. Порог один для всех, поэтому наблюдатель один
+// на модуль, а не тысяча экземпляров.
+type TRevealListener = (visible: boolean) => void
+
+const revealListeners = new Map<Element, TRevealListener>()
+let revealObserver: IntersectionObserver | null = null
+
+const getRevealObserver = (): IntersectionObserver | null => {
+  if (typeof window === 'undefined' || !('IntersectionObserver' in window)) {
+    return null
+  }
+
+  if (!revealObserver) {
+    revealObserver = new IntersectionObserver(
+      entries => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          revealListeners.get(entry.target)?.(true)
+          // разрядили плитку — дальше за ней не следим
+          revealListeners.delete(entry.target)
+          revealObserver?.unobserve(entry.target)
+        }
+      },
+      // захватываем 400px снизу, чтобы картинки успевали подгрузиться к скроллу
+      { rootMargin: '0px 0px 400px' },
+    )
+  }
+
+  return revealObserver
+}
+
+// callback ref вместо useEffect: узел в DOM появляется и меняется (заглушка →
+// <img>) между рендерами, а подписку нужно вешать ровно на текущий узел
+const useRevealOnScroll = () => {
+  const [revealed, setRevealed] = useState(false)
+  const nodeRef = useRef<HTMLElement | null>(null)
+
+  const setNode = useCallback(
+    (node: HTMLElement | null) => {
+      const prev = nodeRef.current
+
+      if (prev && prev !== node) {
+        revealListeners.delete(prev)
+        getRevealObserver()?.unobserve(prev)
+      }
+
+      nodeRef.current = node
+      if (!node || revealed) return
+
+      // уже наблюдаем — не дублируем
+      if (revealListeners.has(node)) return
+
+      const io = getRevealObserver()
+      if (!io) {
+        setRevealed(true) // браузер без IntersectionObserver — грузим сразу
+        return
+      }
+
+      revealListeners.set(node, setRevealed)
+      io.observe(node)
+    },
+    [revealed],
+  )
+
+  return { setNode, revealed }
+}
+
 // <a download> игнорируется для cross-origin, поэтому качаем через blob
 function triggerDownload(href: string, name: string): void {
   const a = document.createElement('a')
@@ -34,10 +103,38 @@ function fileNameFromUrl(url: string, mime = ''): string {
     : `${base}.${EXT_BY_MIME[mime.split(';')[0].trim()] ?? 'jpg'}`
 }
 
-export function GalleryImage({ src, alt }: { src: string; alt: string }) {
+export function GalleryImage({
+  src,
+  alt,
+  postIndex,
+  imageIndex,
+  focusKey,
+  onClick,
+  onClose,
+}: {
+  src: string
+  alt: string
+  postIndex: number
+  imageIndex: number
+  focusKey: string | null
+  onClick?: () => void
+  onClose?: () => void
+}) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
-  const [opened, setOpened] = useState(false) // открыт ли lightbox
+  const [opened, setOpened] = useState(false)
   const [hint, setHint] = useState(HINT_DEFAULT)
+
+  const { setNode, revealed } = useRevealOnScroll()
+
+  // синхронизируем открытость лайтбокса с единым ключом фокуса из родителя
+  useEffect(() => {
+    const key = `${postIndex}-${imageIndex}`
+    if (focusKey === key) {
+      setOpened(true)
+    } else if (opened) {
+      setOpened(false)
+    }
+  }, [focusKey, postIndex, imageIndex, opened])
 
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -57,7 +154,8 @@ export function GalleryImage({ src, alt }: { src: string; alt: string }) {
   const close = useCallback(() => {
     setOpened(false)
     setHint(HINT_DEFAULT)
-  }, [])
+    onClose?.() // очищаем focusKey в родительском компоненте
+  }, [onClose])
 
   // фон страницы не должен скроллиться, когда открыт лайтбокс
   useEffect(() => {
@@ -113,24 +211,47 @@ export function GalleryImage({ src, alt }: { src: string; alt: string }) {
     void saveToDisk()
   }
 
+  // сломанная картинка
   if (!src || failedSrc === src) {
-    return <div className={`${styles.image} ${styles.image_broken}`}>⚠</div>
+    return (
+      <div
+        ref={setNode}
+        className={`${styles.image} ${styles.image_broken}`}
+        onClick={() => onClick?.()}
+      >
+        ⚠
+      </div>
+    )
+  }
+
+  // плитка ещё далеко — серая ячейка того же размера, чтобы сетка не прыгала
+  if (!revealed) {
+    return (
+      <div
+        ref={setNode}
+        className={styles.image}
+        aria-hidden
+        onClick={() => onClick?.()}
+      />
+    )
   }
 
   return (
     <>
       <img
+        ref={setNode}
         className={styles.image}
         src={src}
         alt={alt}
         title='Клик — открыть'
         loading='lazy'
+        decoding='async'
         referrerPolicy='no-referrer'
         draggable={false}
         onClick={e => {
           e.preventDefault()
           e.stopPropagation()
-          setOpened(true)
+          onClick?.()
         }}
         onError={() => setFailedSrc(src)}
       />

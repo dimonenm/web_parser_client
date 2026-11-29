@@ -3,10 +3,10 @@
 import { FormEvent, useEffect, useRef, useState } from 'react'
 import styles from './page.module.css'
 import { GalleryImage } from '@/components/GalleryImage'
+import { ScrollToTop } from '@/components/ScrollToTop'
 import { IDownloadedPosts, IPost } from '@/interfaces/instagram.interfaces'
 
 const API = 'http://localhost:3000/instagram'
-const PAGE_SIZE = 12
 
 // 'search' — прогон парсера по id профиля, 'downloaded' — готовый файл на диске
 type GallerySource = 'search' | 'downloaded'
@@ -48,10 +48,11 @@ export default function Home() {
   const [loading, setLoading] = useState(false)
   const [posts, setPosts] = useState<IPost[]>([])
   const [error, setError] = useState('')
-  const [visible, setVisible] = useState(PAGE_SIZE)
   const [downloaded, setDownloaded] = useState<IDownloadedPosts[]>([])
   const [source, setSource] = useState<GallerySource>('search')
   const [deleting, setDeleting] = useState('')
+  // единый ключ «сфокусированной» плитки: «индекс_поста-индекс_картинки»
+  const [focusKey, setFocusKey] = useState<string | null>(null)
 
   const galleryRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -79,9 +80,7 @@ export default function Home() {
     setSource(from)
     setError('')
     setPosts([])
-    setVisible(PAGE_SIZE)
 
-    // скачанное читаем с диска — это мгновенно и не трогает парсер
     const url =
       from === 'downloaded'
         ? `${API}/get_downloaded_posts?id=${encodeURIComponent(username)}`
@@ -144,7 +143,6 @@ export default function Home() {
 
       setDownloaded(list => list.filter(item => item.id !== id))
 
-      // удалили ту же галерею, что открыта прямо сейчас — сворачиваем её
       if (source === 'downloaded' && extractUsername(query) === id) {
         setPosts([])
       }
@@ -172,7 +170,6 @@ export default function Home() {
         return response.json()
       })
       .then((data: unknown) => {
-        // бэкенд отдаёт массив либо объект-обёртку
         const raw = Array.isArray(data)
           ? data
           : (data as { posts?: unknown })?.posts
@@ -201,6 +198,81 @@ export default function Home() {
 
   // уход со страницы — отменяем незавершённый запрос
   useEffect(() => () => abortRef.current?.abort(), [])
+
+  // ===== Клавиатурная навигация =====
+  const focusKeyRef = useRef(focusKey)
+  focusKeyRef.current = focusKey
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const key = focusKeyRef.current
+      if (key === null) return
+
+      const [postIndexStr, imageIndexStr] = key.split('-').map(Number)
+      let postIndex = postIndexStr
+      let imageIndex = imageIndexStr
+
+      const currentPost = posts[postIndex]
+      if (!currentPost) return
+
+      switch (e.key) {
+        case 'ArrowLeft': {
+          if (imageIndex > 0) {
+            imageIndex--
+          } else if (postIndex > 0) {
+            postIndex--
+            imageIndex = posts[postIndex].picUrls.length - 1
+          } else {
+            return
+          }
+          break
+        }
+        case 'ArrowRight': {
+          if (imageIndex < currentPost.picUrls.length - 1) {
+            imageIndex++
+          } else if (postIndex < posts.length - 1) {
+            postIndex++
+            imageIndex = 0
+          } else {
+            return
+          }
+          break
+        }
+        case 'ArrowUp': {
+          if (postIndex > 0) {
+            postIndex--
+            imageIndex = Math.min(
+              imageIndex,
+              posts[postIndex].picUrls.length - 1,
+            )
+          } else {
+            return
+          }
+          break
+        }
+        case 'ArrowDown': {
+          if (postIndex < posts.length - 1) {
+            postIndex++
+            imageIndex = Math.min(
+              imageIndex,
+              posts[postIndex].picUrls.length - 1,
+            )
+          } else {
+            return
+          }
+          break
+        }
+        default:
+          return
+      }
+
+      e.preventDefault()
+      setFocusKey(`${postIndex}-${imageIndex}`)
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [posts])
 
   return (
     <div className={styles.container}>
@@ -337,7 +409,7 @@ export default function Home() {
         )}
       </main>
 
-      {/* Gallery */}
+      {/* Галерея: все посты сразу, навигация стрелками */}
       {posts.length > 0 && (
         <section className={styles.gallery_section} ref={galleryRef}>
           <h2 className={styles.gallery_title}>
@@ -345,22 +417,31 @@ export default function Home() {
           </h2>
 
           <div className={styles.gallery_grid}>
-            {posts.slice(0, visible).map(post => (
+            {posts.map((post, postIndex) => (
               <article key={post.shortCode} className={styles.card}>
                 <span className={styles.card_title}>
-                  {post.type === 'reel' && (
+                  {post.type === 'reel' ? (
                     <span className={styles.reel_badge}>Reel</span>
+                  ) : (
+                    <span className={styles.p_badge}>P</span>
                   )}
                   {post.shortCode}
                 </span>
 
                 <div className={styles.images}>
                   {post.picUrls.length ? (
-                    post.picUrls.map((url, i) => (
+                    post.picUrls.map((url, imageIndex) => (
                       <GalleryImage
-                        key={`${post.shortCode}_${i}`}
+                        key={`${post.shortCode}_${imageIndex}`}
                         src={url}
-                        alt={`${post.shortCode} — ${i + 1}`}
+                        alt={`${post.shortCode} — ${imageIndex + 1}`}
+                        postIndex={postIndex}
+                        imageIndex={imageIndex}
+                        focusKey={focusKey}
+                        onClick={() =>
+                          setFocusKey(`${postIndex}-${imageIndex}`)
+                        }
+                        onClose={() => setFocusKey(null)}
                       />
                     ))
                   ) : (
@@ -372,18 +453,9 @@ export default function Home() {
               </article>
             ))}
           </div>
-
-          {visible < posts.length && (
-            <button
-              type='button'
-              className={styles.load_more}
-              onClick={() => setVisible(v => v + PAGE_SIZE)}
-            >
-              Показать ещё ({posts.length - visible})
-            </button>
-          )}
         </section>
       )}
+      <ScrollToTop />
     </div>
   )
 }

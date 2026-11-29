@@ -14,8 +14,18 @@ import { formatDuration } from '@/utils/format'
 
 const API = 'http://localhost:3000/instagram'
 const POLL_INTERVAL = 2000
-// реальный прогон на бэкенде ~5-10 мин, старых 5 мин не хватало
-const POLL_TIMEOUT = 20 * 60_000
+// Профиль может собираться дольше 20 минут, поэтому общего дедлайна нет:
+// выходим, только если прогресс перестал двигаться
+const STALL_TIMEOUT = 5 * 60_000
+// потолок паузы между повторными попытками опроса (backoff)
+const POLL_TIMEOUT_MAX = 60_000
+
+// управление фоновым наблюдателем за прогоном, который пережил перезагрузку
+interface IStatusWatch {
+  stop: () => void // полная остановка (Clear)
+  pause: () => void // уступить место пользовательскому поллингу
+  wake: () => void // опросить сразу и продолжить периодический опрос
+}
 
 // бэкенд отдаёт JSON.stringify(posts) — на всякий случай разворачиваем строку
 const unwrapJson = (data: unknown): unknown => {
@@ -57,9 +67,11 @@ export default function InstagramGelleryPage() {
   const [tasks, setTasks] = useState<IBatchTask[]>([])
   const [status, setStatus] = useState<IStatusData | null>(null)
   const [error, setError] = useState('')
+  const [resumed, setResumed] = useState(false)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const stopWatchRef = useRef<IStatusWatch | null>(null)
   // номер пакетного прогона: Clear или новый поиск останавливает старый цикл файла
   const batchRunRef = useRef(0)
 
@@ -122,6 +134,24 @@ export default function InstagramGelleryPage() {
     setLoading(true)
     setError('')
     setStatus(null)
+    setResumed(false)
+    // наш поллинг теперь главный, фоновый наблюдатель не нужен
+    stopWatchRef.current?.pause()
+
+    // общий выход с ошибкой: и в текст, и в строку пакетного списка
+    let latest: IStatusData | null = null
+    const failRun = (message: string) => {
+      setError(message)
+      if (taskIndex !== undefined) {
+        updateTask(taskIndex, {
+          state: 'error',
+          error: message,
+          current: latest?.current ?? 0,
+          total: latest?.total ?? 0,
+          elapsedMs: latest?.elapsedMs || Date.now() - taskStartedAt,
+        })
+      }
+    }
 
     try {
       // 1) запускаем основной запрос и НЕ ждём его — бэкенд отдаст JSON,
@@ -153,34 +183,37 @@ export default function InstagramGelleryPage() {
         },
       )
 
-      // 2) параллельно опрашиваем прогресс. Это косметика —
-      //    ронять загрузку галереи из-за него нельзя
-      let latest: IStatusData | null = null
+      // 2) параллельно опрашиваем прогресс. Сбой опроса не должен обрывать
+      //    цикл — только уйти в паузу и попробовать снова
+      let fails = 0
+      // снимок прогресса и момент, когда он в последний раз двигался
+      let signature = ''
+      let lastProgressAt = Date.now()
 
-      try {
-        const deadline = Date.now() + POLL_TIMEOUT
-        let current = await fetchStatus(controller.signal, username)
+      while (!arrived) {
+        try {
+          const current = await fetchStatus(controller.signal, username)
+          fails = 0 // сеть вернулась — сбрасываем паузу
 
-        if (current.id === username) {
-          latest = current
-          if (taskIndex !== undefined) {
-            updateTask(taskIndex, {
-              current: current.current,
-              total: current.total,
-              elapsedMs: current.elapsedMs,
-            })
-          }
-        }
+          if (current.id !== username) {
+            // сервер перестал обрабатывать наш профиль
+            if (latest) {
+              failRun(
+                'Бэкенд потерял прогон: сервер перезапущен или запущен ' +
+                  `другой профиль (${current.id || 'пусто'})`,
+              )
+              return
+            }
 
-        while (!arrived && Date.now() < deadline) {
-          // наш прогон завершился — дальше ждать смысла нет
-          if (current.id === username && !current.running) break
-
-          await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL))
-          if (controller.signal.aborted) return
-          current = await fetchStatus(controller.signal, username)
-
-          if (current.id === username) {
+            // своего профиля ещё ни разу не увидели — сервер занят другим
+            if (Date.now() - lastProgressAt > STALL_TIMEOUT) {
+              failRun(
+                `Сервер не перехватил прогон ${username}: сейчас обрабатывается ` +
+                  `${current.id || 'никто'}`,
+              )
+              return
+            }
+          } else {
             latest = current
             if (taskIndex !== undefined) {
               updateTask(taskIndex, {
@@ -189,11 +222,44 @@ export default function InstagramGelleryPage() {
                 elapsedMs: current.elapsedMs,
               })
             }
+
+            if (!current.running) break // прогон завершён — ждать дальше незачем
+
+            // прогресс = сдвинулась любая из «движущихся» величин
+            const nextSignature = `${current.current}:${current.scanned}:${current.round}:${current.lastShortCode ?? ''}`
+            if (nextSignature !== signature) {
+              signature = nextSignature
+              lastProgressAt = Date.now()
+            } else if (Date.now() - lastProgressAt > STALL_TIMEOUT) {
+              failRun(
+                `Прогресс остановился: ${formatDuration(STALL_TIMEOUT)} без изменений ` +
+                  `(${current.current} из ${current.total}, раунд ${current.round})`,
+              )
+              return
+            }
           }
+        } catch (err) {
+          if (controller.signal.aborted) return
+
+          fails++
+          // сетевой сбой — не зависание парсера, окно прогресса продлеваем
+          lastProgressAt = Date.now()
+          console.warn(
+            `get_posts_status: сбой #${fails}, продолжаем опрос`,
+            err,
+          )
+          // экспоненциальная пауза 4s → 8s → … но не дольше POLL_TIMEOUT_MAX
+          await new Promise(r =>
+            setTimeout(
+              r,
+              Math.min(POLL_INTERVAL * 2 ** fails, POLL_TIMEOUT_MAX),
+            ),
+          )
+          continue
         }
-      } catch (err) {
+
+        await new Promise(r => setTimeout(r, POLL_INTERVAL))
         if (controller.signal.aborted) return
-        console.warn('get_posts_status недоступен:', err)
       }
 
       // 3) вот здесь дожидаемся реального ответа с постами
@@ -277,6 +343,8 @@ export default function InstagramGelleryPage() {
       if (abortRef.current === controller) {
         abortRef.current = null
         setLoading(false)
+        // прогон наш и закончился — наблюдателю снова можно работать
+        stopWatchRef.current?.wake()
       }
     }
   }
@@ -294,6 +362,9 @@ export default function InstagramGelleryPage() {
 
   const handleClear = () => {
     batchRunRef.current += 1
+    // наблюдателя глушим полностью: после Clear прогресс чужого профиля не нужен
+    stopWatchRef.current?.stop()
+    setResumed(false)
     abortRef.current?.abort()
     abortRef.current = null
     setQuery('')
@@ -371,10 +442,131 @@ export default function InstagramGelleryPage() {
   // уход со страницы — отменяем незавершённые запросы
   useEffect(() => () => abortRef.current?.abort(), [])
 
-  const percent =
-    status && status.total > 0
-      ? Math.min(100, Math.round((status.current / status.total) * 100))
-      : 0
+  // фоновый наблюдатель: перезагрузка страницы не убивает парсер на бэкенде,
+  // поэтому допрашиваем get_posts_status и показываем уже идущий прогон,
+  // не запуская новый
+  useEffect(() => {
+    let controller: AbortController | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let stopped = false
+    // видели ли running: true в этой сессии наблюдения — по нему решаем,
+    // наша ли ошибка прилетела в финальном статусе
+    let watching = false
+
+    const clearTimer = () => {
+      if (timer !== null) clearTimeout(timer)
+      timer = null
+    }
+
+    const tick = async () => {
+      if (stopped) return
+
+      // пользователь сам нажал Search — его поллинг важнее нашего, ждём
+      if (abortRef.current) {
+        clearTimer()
+        timer = setTimeout(tick, POLL_INTERVAL)
+        return
+      }
+
+      controller = new AbortController()
+
+      try {
+        const response = await fetch(`${API}/get_posts_status`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        })
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`)
+        }
+
+        const data = (await response.json()) as IStatusData
+        setStatus(data)
+        setResumed(data.running)
+
+        if (data.running) {
+          watching = true
+        } else {
+          // прогон завершён: ошибку чужого профиля не показываем,
+          // периодический опрос больше не нужен
+          if (watching && data.error) setError(`Бэкенд: ${data.error}`)
+          return
+        }
+      } catch (err) {
+        if (stopped || controller?.signal.aborted) return
+        console.warn('get_posts_status при загрузке недоступен:', err)
+        // сервер не ответил — не долбим его в цикле, возвращаемся нескоро
+        clearTimer()
+        timer = setTimeout(tick, POLL_TIMEOUT_MAX)
+        return
+      } finally {
+        controller = null
+      }
+
+      clearTimer()
+      timer = setTimeout(tick, POLL_INTERVAL)
+    }
+
+    stopWatchRef.current = {
+      stop: () => {
+        stopped = true
+        clearTimer()
+        controller?.abort()
+        controller = null
+        stopWatchRef.current = null
+      },
+      pause: () => {
+        if (stopped) return
+        clearTimer()
+      },
+      wake: () => {
+        if (stopped) return
+        clearTimer()
+        void tick()
+      },
+    }
+
+    void tick()
+
+    return () => stopWatchRef.current?.stop()
+  }, [])
+
+  // вкладка свернута — браузер троттлит setTimeout; на возврате опрашиваем сразу
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+
+      if (abortRef.current) {
+        const id = query.trim()
+        if (id)
+          void fetchStatus(abortRef.current.signal, id).catch(() => undefined)
+        return
+      }
+
+      stopWatchRef.current?.wake()
+    }
+
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [query])
+
+  // одиночный прогресс показываем той же строкой, что и пакетный список
+  const singleTask: IBatchTask | null =
+    status && (loading || resumed)
+      ? {
+          index: 1,
+          id: status.id,
+          state: status.running
+            ? 'running'
+            : status.error
+              ? 'error'
+              : 'success',
+          current: status.current,
+          total: status.total,
+          elapsedMs: status.elapsedMs,
+          postsCount: status.current,
+          error: status.error,
+        }
+      : null
 
   return (
     <div className={styles.container}>
@@ -490,43 +682,8 @@ export default function InstagramGelleryPage() {
         {tasks.length > 0 && <BatchProgress tasks={tasks} />}
 
         {/* Одиночный индикатор — только когда нет пакетного списка */}
-        {loading && status && tasks.length === 0 && (
-          <div className={`${styles.loading} ${styles.loading_column}`}>
-            <div className={styles.loading_row}>
-              <span className={styles.spinner} />
-              <span className={styles.loading_text}>
-                {status.id}: {status.current} / {status.total} · раунд{' '}
-                {status.round} · пройдено {status.scanned}
-                {status.lastShortCode && ` · ${status.lastShortCode}`}
-                {status.elapsedMs > 0 &&
-                  ` · ${formatDuration(status.elapsedMs)}`}
-              </span>
-            </div>
-
-            <div className={styles.progress_wrap}>
-              <div
-                className={styles.progress_track}
-                role='progressbar'
-                aria-valuemin={0}
-                aria-valuemax={status.total}
-                aria-valuenow={status.current}
-              >
-                <div
-                  className={styles.progress_bar}
-                  style={{ width: `${percent}%` }}
-                />
-              </div>
-              <span className={styles.loading_text}>
-                {percent}% · осталось ~
-                {status.running && status.current > 0
-                  ? formatDuration(
-                      ((status.total - status.current) / status.current) *
-                        status.elapsedMs,
-                    )
-                  : '—'}
-              </span>
-            </div>
-          </div>
+        {singleTask && tasks.length === 0 && (
+          <BatchProgress tasks={[singleTask]} />
         )}
 
         {error && <p className={styles.error_text}>{error}</p>}

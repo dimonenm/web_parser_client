@@ -9,23 +9,17 @@ import {
   IGalleryItem,
   IPost,
   IStatusData,
+  IStatusWatch,
 } from '@/interfaces/instagram.interfaces'
 import { formatDuration } from '@/utils/format'
 
 const API = 'http://localhost:3000/instagram'
 const POLL_INTERVAL = 2000
-// Профиль может собираться дольше 20 минут, поэтому общего дедлайна нет:
-// выходим, только если прогресс перестал двигаться
+
 const STALL_TIMEOUT = 5 * 60_000
-// потолок паузы между повторными попытками опроса (backoff)
 const POLL_TIMEOUT_MAX = 60_000
 
-// управление фоновым наблюдателем за прогоном, который пережил перезагрузку
-interface IStatusWatch {
-  stop: () => void // полная остановка (Clear)
-  pause: () => void // уступить место пользовательскому поллингу
-  wake: () => void // опросить сразу и продолжить периодический опрос
-}
+
 
 // бэкенд отдаёт JSON.stringify(posts) — на всякий случай разворачиваем строку
 const unwrapJson = (data: unknown): unknown => {

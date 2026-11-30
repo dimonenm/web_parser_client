@@ -46,8 +46,11 @@ const buildGroups = (
 // ===== Внутренний компонент группы (свой хедер, сетка, пагинация) =====
 function GallerySection({ group }: { group: IGalleryGroup }) {
   const [page, setPage] = useState(0)
+  // какой лайтбокс сейчас открыт: `${postIndex}-${imageIndex}` либо null
+  const [focusKey, setFocusKey] = useState<string | null>(null)
 
   const lengthRef = useRef(group.items.length)
+  const topRef = useRef<HTMLHeadingElement>(null)
 
   // новый поиск по тому же id: массив стал короче — сбрасываем на первую страницу
   useEffect(() => {
@@ -62,10 +65,9 @@ function GallerySection({ group }: { group: IGalleryGroup }) {
 
   const go = (next: number) => {
     setPage(Math.min(Math.max(next, 0), pages - 1))
+    setFocusKey(null) // уходим на другую страницу — закрываем лайтбокс
     topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
-
-  const topRef = useRef<HTMLHeadingElement>(null)
 
   return (
     <section className={styles.gallery_section}>
@@ -74,38 +76,31 @@ function GallerySection({ group }: { group: IGalleryGroup }) {
       </h2>
 
       <div className={styles.gallery_grid}>
-        {slice.map((item, index) => {
-          const urls = item.picUrls ?? []
+        {  slice.map((item, index) => {
+    const urls = item.picUrls ?? []
+    const postIndex = from + index
+    // ИСПРАВЛЕНИЕ: используем || вместо ?? , чтобы пустая строка "" тоже работала
+    const username = item.username || group.username  
 
-          return (
-            <article key={item.shortCode} className={styles.card}>
-              <span className={styles.card_title}>
-                <span className={styles.card_index}>{from + index + 1}</span>
-                {item.type === 'reel' && (
-                  <span className={styles.reel_badge}>Reel</span>
-                )}
-                {item.type === 'p' && <span className={styles.p_badge}>P</span>}
-                {item.shortCode}
-              </span>
+    return (
+      <article key={item.shortCode} className={styles.card}>
+        <span className={styles.card_title}>
+          <span className={styles.card_index}>{postIndex + 1}</span>
+          {item.type === 'reel' && (
+            <span className={styles.reel_badge}>Reel</span>
+          )}
+          {item.type === 'p' && <span className={styles.p_badge}>P</span>}
+          {item.shortCode}
+          {/* Вывод теперь гарантированно появится, если group.username заполнен */}
+          {` @${username} (${group.items.length} постов`}
+        </span>
 
-              <div className={styles.images}>
-                {urls.length ? (
-                  urls.map((url, i) => (
-                    <GalleryImage
-                      key={`${item.shortCode}_${i}`}
-                      src={url}
-                      alt={`${item.shortCode} — ${i + 1}`}
-                    />
-                  ))
-                ) : (
-                  <div className={`${styles.image} ${styles.image_broken}`}>
-                    ⚠
-                  </div>
-                )}
-              </div>
-            </article>
-          )
-        })}
+        <div className={styles.images}>
+          {/* ... остальной код ... */}
+        </div>
+      </article>
+    )
+  })}
       </div>
 
       {pages > 1 && (

@@ -43,3 +43,10 @@ export interface IStatusData {
   elapsedMs: number
   error: string | null
 }
+
+// управление фоновым наблюдателем за прогоном, который пережил перезагрузку
+export interface IStatusWatch {
+  stop: () => void // полная остановка (Clear)
+  pause: () => void // уступить место пользовательскому поллингу
+  wake: () => void // опросить сразу и продолжить периодический опрос
+}

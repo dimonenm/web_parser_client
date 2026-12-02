@@ -16,6 +16,9 @@ const EXT_BY_MIME: Record<string, string> = {
   'image/avif': 'avif',
 }
 
+// натуральный размер файла в пикселях
+type TImageSize = { w: number; h: number }
+
 // ===== Ленивое появление плиток =====
 // <img> создаём только когда плитка подходит к вьюпорту: при тысячах постов
 // это бережёт и DOM, и сеть. Порог один для всех, поэтому наблюдатель один
@@ -123,6 +126,8 @@ export function GalleryImage({
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
   const [opened, setOpened] = useState(false)
   const [hint, setHint] = useState(HINT_DEFAULT)
+  // становится известен только после загрузки картинки
+  const [naturalSize, setNaturalSize] = useState<TImageSize | null>(null)
 
   const { setNode, revealed } = useRevealOnScroll()
 
@@ -238,23 +243,38 @@ export function GalleryImage({
 
   return (
     <>
-      <img
-        ref={setNode}
-        className={styles.image}
-        src={src}
-        alt={alt}
-        title='Клик — открыть'
-        loading='lazy'
-        decoding='async'
-        referrerPolicy='no-referrer'
-        draggable={false}
-        onClick={e => {
-          e.preventDefault()
-          e.stopPropagation()
-          onClick?.()
-        }}
-        onError={() => setFailedSrc(src)}
-      />
+      {/* обёртка нужна, чтобы повесить бейдж с размером в угол плитки */}
+      <span className={styles.image_wrap}>
+        <img
+          ref={setNode}
+          className={styles.image}
+          src={src}
+          alt={alt}
+          title='Клик — открыть'
+          loading='lazy'
+          decoding='async'
+          referrerPolicy='no-referrer'
+          draggable={false}
+          onClick={e => {
+            e.preventDefault()
+            e.stopPropagation()
+            onClick?.()
+          }}
+          onLoad={e => {
+            const { naturalWidth, naturalHeight } = e.currentTarget
+            if (naturalWidth && naturalHeight) {
+              setNaturalSize({ w: naturalWidth, h: naturalHeight })
+            }
+          }}
+          onError={() => setFailedSrc(src)}
+        />
+
+        {naturalSize && (
+          <span className={styles.image_size}>
+            {naturalSize.w}×{naturalSize.h}
+          </span>
+        )}
+      </span>
 
       {opened &&
         createPortal(

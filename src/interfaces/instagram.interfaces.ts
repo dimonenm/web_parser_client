@@ -28,6 +28,7 @@ export interface IPost {
 export interface IDownloadedPosts {
   id: string
   firstPicUrl: string
+  postsCount?: number
 }
 
 export interface IStatusData {

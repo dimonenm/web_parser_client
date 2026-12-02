@@ -450,6 +450,31 @@
   -webkit-user-select: none;
 }
 
+.image_wrap {
+  position: relative;
+  display: block;
+  flex: 0 0 auto;
+  width: 180px;
+  height: 180px;
+}
+
+/* размер файла в правом верхнем углу плитки */
+.image_size {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  padding: 2px 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.65);
+  border-radius: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none; /* не перехватывает клик открытия */
+}
+
 .image_broken {
   display: flex;
   align-items: center;
@@ -542,26 +567,39 @@
   pointer-events: none;
 }
 
-/* ===== LIGHTBOX: оригинал в истинном размере ===== */
+/* ===== LIGHTBOX: оригинал в истинном размере, но в пределах вьюпорта ===== */
 .lightbox {
   position: fixed;
   inset: 0;
   z-index: 9999;
-  overflow: auto; /* оригинал может быть больше вьюпорта */
+  overflow: hidden; /* картинка вписана в экран — скролла нет */
   background: rgba(0, 0, 0, 0.88);
   animation: lightboxFadeIn 0.2s ease;
 }
 
-/* сцена: центрирует, но не режет верх/лево при переполнении */
+/* сцена = ровно экран: inset:0 даёт определённые размеры,
+   иначе процент max-* у картинки не сработает */
 .lightbox_stage {
-  width: max-content;
-  min-width: 100%;
-  height: max-content;
-  min-height: 100%;
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 32px;
+}
+
+/* width/height auto сохраняют пропорции: меньше экрана — истинный размер,
+   больше — ужимается до границ вьюпорта */
+.lightbox_img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  border-radius: 12px;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 @keyframes lightboxFadeIn {
@@ -596,9 +634,13 @@
   background: rgba(0, 0, 0, 0.8);
 }
 
-/* без max-ограничений и object-fit — рисуются naturalWidth/naturalHeight */
+/* width/height auto сохраняют пропорции: меньше экрана — истинный размер, больше — ужимается до границ вьюпорта (padding сцены не перекрывает крестик) */
 .lightbox_img {
   display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
   border-radius: 12px;
   cursor: default;
   user-select: none;
@@ -731,13 +773,29 @@
   left: 0;
   right: 0;
   bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 6px 10px;
   font-size: 12px;
   color: #fff;
   background: rgba(0, 0, 0, 0.6);
+}
+
+.downloaded_name {
+  flex: 1 1 auto;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.downloaded_count {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.18);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ===== RESPONSIVE ===== */
@@ -749,6 +807,11 @@
   /* плитка остаётся фиксированной: процент от карточки с width: fit-content
      замкнулся бы в циклическую зависимость и схлопнул картинки в ноль */
   .image {
+    width: 120px;
+    height: 120px;
+  }
+
+  .image_wrap {
     width: 120px;
     height: 120px;
   }
@@ -841,7 +904,9 @@
 
 .batch_row {
   display: grid;
-  grid-template-columns: 24px minmax(120px, 1.1fr) 88px minmax(120px, 2fr) 56px 88px 24px;
+  grid-template-columns:
+    24px minmax(120px, 1.1fr) 88px minmax(120px, 2fr)
+    56px 88px 24px;
   align-items: center;
   gap: 14px;
   font-size: 13px;
@@ -902,7 +967,9 @@
 
 @media (max-width: 768px) {
   .batch_row {
-    grid-template-columns: 20px minmax(72px, 1fr) 64px minmax(72px, 1.4fr) 44px 24px;
+    grid-template-columns:
+      20px minmax(72px, 1fr) 64px minmax(72px, 1.4fr)
+      44px 24px;
     gap: 8px;
     font-size: 12px;
   }

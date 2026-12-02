@@ -5,6 +5,7 @@ import styles from './page.module.css'
 import { GalleryImage } from '@/components/GalleryImage'
 import { ScrollToTop } from '@/components/ScrollToTop'
 import { IDownloadedPosts, IPost } from '@/interfaces/instagram.interfaces'
+import { pluralize } from '@/utils/format'
 
 const API = 'http://localhost:3000/instagram'
 
@@ -356,7 +357,11 @@ export default function Home() {
                 <div
                   key={item.id}
                   className={styles.downloaded_card}
-                  title={item.id}
+                  title={
+                    typeof item.postsCount === 'number'
+                      ? `${item.id} — ${item.postsCount} ${pluralize(item.postsCount, ['пост', 'поста', 'постов'])}`
+                      : item.id
+                  }
                 >
                   <button
                     type='button'
@@ -386,7 +391,14 @@ export default function Home() {
                         ⚠
                       </div>
                     )}
-                    <span className={styles.downloaded_title}>{item.id}</span>
+                    <span className={styles.downloaded_title}>
+                      <span className={styles.downloaded_name}>{item.id}</span>
+                      {typeof item.postsCount === 'number' && (
+                        <span className={styles.downloaded_count}>
+                          {item.postsCount}
+                        </span>
+                      )}
+                    </span>
                   </button>
 
                   <button

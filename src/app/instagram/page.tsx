@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import Link from 'next/link'
 
 import {
   IBatchTask,
@@ -577,18 +578,18 @@ function InstagramGalleryView() {
     <div className={styles.container}>
       {/* Header */}
       <header className={styles.header}>
-        <a href='/' className={styles.logo}>
+        <Link href='/' className={styles.logo}>
           <div className={styles.logo_icon}>W</div>
           <span className={styles.logo_text}>Web Parser</span>
-        </a>
+        </Link>
 
         <nav className={styles.nav}>
-          <a href='/instagram' className={styles.nav_link}>
+          <Link href='/instagram' className={styles.nav_link}>
             Instagram
-          </a>
-          <a href='/top-instagram' className={styles.nav_link}>
+          </Link>
+          <Link href='/top-instagram' className={styles.nav_link}>
             Reserv
-          </a>
+          </Link>
         </nav>
       </header>
 

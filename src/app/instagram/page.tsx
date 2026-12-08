@@ -1,9 +1,16 @@
 'use client'
 
-import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react'
 import { BatchProgress } from '@/components/BatchProgress'
+import { useSearchParams } from 'next/navigation'
+import {
+  ChangeEvent,
+  FormEvent,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 
-import styles from '../page.module.css'
 import {
   IBatchTask,
   IGalleryItem,
@@ -12,14 +19,13 @@ import {
   IStatusWatch,
 } from '@/interfaces/instagram.interfaces'
 import { formatDuration } from '@/utils/format'
+import styles from '../page.module.css'
 
 const API = 'http://localhost:3000/instagram'
 const POLL_INTERVAL = 2000
 
 const STALL_TIMEOUT = 5 * 60_000
 const POLL_TIMEOUT_MAX = 60_000
-
-
 
 // бэкенд отдаёт JSON.stringify(posts) — на всякий случай разворачиваем строку
 const unwrapJson = (data: unknown): unknown => {
@@ -54,8 +60,12 @@ const parsePosts = (data: unknown): IGalleryItem[] => {
     }))
 }
 
-export default function InstagramGelleryPage() {
-  const [query, setQuery] = useState('')
+// ?id= из URL читаем на рендере: начальное значение поля поиска приходит
+// из строки запроса, а не копируется в state эффектом
+function InstagramGalleryView() {
+  const idFromUrl = useSearchParams().get('id')?.trim() ?? ''
+
+  const [query, setQuery] = useState(idFromUrl)
   const [loading, setLoading] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [tasks, setTasks] = useState<IBatchTask[]>([])
@@ -425,13 +435,14 @@ export default function InstagramGelleryPage() {
 
   // /instagram?id=nasa — открываем галерею сразу, без клика по Search
   useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get('id')?.trim()
-    if (!id) return
+    if (!idFromUrl) return
 
-    setQuery(id)
-    void loadGallery(id)
+    // старт после commit: состояние прогресса приходит из колбэка,
+    // а не из тела эффекта, поэтому второго рендера на пустом query нет
+    const timer = setTimeout(() => void loadGallery(idFromUrl), 0)
+    return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [idFromUrl])
 
   // уход со страницы — отменяем незавершённые запросы
   useEffect(() => () => abortRef.current?.abort(), [])
@@ -683,5 +694,15 @@ export default function InstagramGelleryPage() {
         {error && <p className={styles.error_text}>{error}</p>}
       </main>
     </div>
+  )
+}
+
+export default function InstagramGelleryPage() {
+  // useSearchParams суспензит при prerender, поэтому нужна Suspense-граница:
+  // без неё next build падает на статическом роуте
+  return (
+    <Suspense fallback={null}>
+      <InstagramGalleryView />
+    </Suspense>
   )
 }
